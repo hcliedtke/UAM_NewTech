@@ -1,428 +1,399 @@
 ---
-title: "Exploring Phenotypes with the Tidyverse"
-subtitle: | 
+title: "Data Wrangling Basics with the Tidyverse"
+subtitle: |
   New Technologies for Developmental Evolutionary Biology Studies
 author:
 - name: "H. Christoph Liedtke"
   affiliation: "Estación Biológica de Doñana"
-date: '2025-12-09'
-output: webexercises::webexercises_default
-editor_options: 
+date: '2026-12-10'
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    includes:
+      in_header: ../assets/practical_style.html
+params:
+  answers: TRUE
+editor_options:
   chunk_output_type: inline
 ---
 
 ```{r setup, include=FALSE}
+# Knit with params = list(answers = TRUE) to produce the answers version
+# (all code evaluated, output shown).
+# Questions are in blue boxes, answers in green boxes. In the knitted HTML the
+# answers are collapsed behind a "Show answer" button.
 knitr::opts_chunk$set(echo = TRUE,
-                      eval = FALSE,
-                      message=FALSE,
-                      error=FALSE,
-                      fig.width=12,
-                      fig.height=8)
-library(webexercises)
+                      eval = params$answers,
+                      message = FALSE,
+                      warning = FALSE,
+                      fig.width = 10,
+                      fig.height = 6)
 ```
 
-## Background
+## Why are we doing this?
 
-In this brief practical, we want to make sure we are all on the same page when it comes to the tidyverse. We are going to use spectrophotometer readings of skin pigmentation of tadpoles to go through some examples of how to use the tidyverse in R to perform data manipulation.
+In the next practical we will analyse RNA-seq data: a table of \~30,000 genes × 12 samples, plus a table describing the samples and a table of gene annotations. Getting those tables into shape, joining them and plotting them is most of the work of an RNA-seq analysis. This practical teaches you **the handful of tidyverse tools you will need for that**, using a small, intuitive dataset first.
 
-## The Tidyverse
+We will use six verbs and one plotting system. That's it.
 
-> *Question:* What is the Tidyverse?
+| Tool | What it does | Where you'll see it again |
+|------------------------|------------------------|------------------------|
+| `|>` or `%>%` (the pipe) | passes the result of one step to the next | everywhere |
+| `filter()` / `select()` | keep some rows / some columns | picking genes, picking samples |
+| `mutate()` | make or change a column | flagging significant genes |
+| `pivot_longer()` | wide table → long table | turning a gene × sample matrix into something you can plot |
+| `group_by()` + `summarise()` | one summary value per group | counting replicates per treatment |
+| `left_join()` | add columns from a second table | adding sample info and gene names |
+| `ggplot()` | plots | PCA, volcano plots, reaction norms |
 
-`r hide("Show Answer")`
+::: note
+**How to use this document:** run each grey code chunk in RStudio (green ▶ button, or `Ctrl/Cmd + Enter` line by line) and look at the output. Questions are in **blue** boxes and answers in **green** boxes. Try first, then peek.
+:::
+
+## R in five minutes
+
+If you have used R before, skip to the next section. If not, here is all you need to get started.
+
+```{r}
+# Anything after a # is a comment. R ignores it.
+
+# R is a calculator
+2 + 3
+
+# Store a value in an object with <-
+n_tadpoles <- 8
+n_tadpoles * 2
+
+# A vector holds several values of the same type
+backgrounds <- c("white", "black", "white")
+backgrounds
+
+# Functions take arguments in brackets and return something
+length(backgrounds)
+toupper(backgrounds)
+```
+
+## The tidyverse
+
+::: question
+**Question:** What is the tidyverse?
+:::
+
+::: answer
+**Answer**
 
 ![](../assets/img/tidyverse.png)
 
--   [A collection of R packages](https://www.tidyverse.org/)
--   The packages are focused on data science and they share an underlying grammar and design. In other words, they play well together!
-
-`r unhide()`
-
-Efficient data manipulation and visualization becomes increasingly important when working with large datasets. In genomics, we are often working with 10s of thousands or 100s of thousands of lines of data, and often more than one related table or dataframe, that all needs to be manipulated in R.
-
-### Installing and using the tidyverse
+- [A collection of R packages](https://www.tidyverse.org/) for data science (`dplyr`, `tidyr`, `ggplot2`, `readr`, `stringr`, …).
+- They share a grammar and design, so they work well together. Most functions take a data frame as their first argument and return a data frame.
+:::
 
 ```{r}
-#install.packages("tidyverse",repos ="https://cran.rstudio.com/")
+# install.packages("tidyverse")   # only needed once
 library(tidyverse)
 ```
 
-You should see that a call to load `tidyverse` library essentially just loads a number of "core" packages. It also tells you if there are any conflicting functions. For example, if you call `filter()`, it will use the filter function from the `dplyr` package, unless you specify to use the base `stats` package.
+When it loads, the tidyverse lists "conflicts". For example, `dplyr::filter()` masks `stats::filter()`. This means that when you type `filter()` you get the tidyverse version. You can always be explicit with `package::function()`.
 
-### Experimental Background and data loading
+## The data: how dark is a tadpole?
 
-As a quick re-cap, we have just finished a pigmentation plasticity experiment with *Pelobates cultripes* tadpoles. We reared a bunch of tadpoles from the same egg clutch (e.g. genetically similar individuals) under standardized laboratory conditions. The only condition we manipulated is whether tadpoles were reared in a black or a white bucket. After 40 or so days of exposure to these conditions, we anesthetized the tadpoles to be able to take photospectrometry measurements of the skin colour on their dorsum and ventrum, and to also a skin sample that we stored in RNAlater for an RNA extraction and gene expression analysis.
+We reared *Pelobates cultripes* tadpoles from a single clutch (so they are genetically similar) on either **black** or **white** backgrounds. After \~40 days we measured skin reflectance with a spectrophotometer on the **dorsal** (back) and **ventral** (belly) skin, and took skin samples for RNA-seq (that's the next practical).
 
-The photospetrometry measurements are stored as a comma-separated values table (.csv file), and we have a second file that contains information about what background the tadpoles were reared on. Lets load the first dataset using one of the tidyverse functions and lets explore it.
+We have two files:
+
+- `minolta_data.csv`: the spectrophotometer readings
+- `experiment_data.csv`: which background each tadpole was reared on
 
 ```{r}
-dat_spect<-read_csv("../data/minolta_data.csv")
-dat_spect 
-colnames(dat_spect)
-
+spec <- read_csv("../data/minolta_data.csv")
+spec
 ```
 
-When we call the object, we should notice that it has been stored as a `tibble`. This is essentially a dataframe, but it allows us to preview the first 10 rows, without calling the `head()` function and it lists all column names and data classes per column. *Note: tibbles generally do not have rownames*.
+::: question
+**Question:** What is in this table? Is there anything awkward about it?
+:::
 
-> *Question:* From this preview, can you tell what kind of information the table contains?
+::: answer
+**Answer**
 
-`r hide("Show Answer")`
+- `id`: a running number for each measurement.
+- `sample`: tadpole number and body region in one string (`7_D` = tadpole 7, dorsal; `7_V` = tadpole 7, ventral).
+- `360nm` … `740nm`: percent of light reflected at each wavelength (every 10 nm).
+- Awkward thing 1: two pieces of information are squashed into `sample`.
+- Awkward thing 2: each sample was measured more than once (look at the first rows).
+- Awkward thing 3: the column names start with a number, so in R code we have to wrap them in backticks, e.g. `` `360nm` ``.
+:::
 
--   It contains a mix of numeric and character variables
--   The first column is the ID of the measurement taken and the second is some sample information
--   All other columns are reflectance values at different wavelengths (per every 10nm)
--   Sample IDs are not unique: there are at least two repeated measurements per sample.
+## 1. The pipe `|>`
 
-`r unhide()`
+*You will also see `%>%` in older code... its the same thing!*
 
-Lets get into some practical examples of how we can use the tidyverse to manipulate data in R.
-
-#### 1. The pipe
-
-Essentially, pipes (`%>%` or `|>`) are special functions that allow you to take the output of one operation and use it as the input of another operation. Here is a very simple example:
-
-We could use `nrow()` to count how many rows are in this table like so:
+The pipe takes whatever is on its left and passes it as the *first argument* to the function on its right. Read it as "and then".
 
 ```{r}
-nrow(dat_spect)
+nrow(spec)
+
+# same thing with a pipe
+spec |> nrow()
 ```
 
-We can do the same operation using a pipe, like this:
+That looks pointless for one step, but compare reading this nested code inside-out…
 
 ```{r}
-dat_spect %>% nrow()
+head(select(spec, sample, `500nm`), 3)
+```
 
-## same as:
-dat_spect %>%
+…with the same thing read top-to-bottom:
+
+```{r}
+spec |>
+  select(sample, `500nm`) |>
+  head(3)
+```
+
+## 2. Split a column, keep rows and columns
+
+`separate_wider_delim()` splits one column into several at a delimiter:
+
+```{r}
+spec |>
+  separate_wider_delim(sample, delim = "_", names = c("specimen_id", "region"))
+```
+
+`filter()` keeps **rows** that meet a condition. `select()` keeps **columns** (a minus sign drops them).
+
+```{r}
+spec |>
+  separate_wider_delim(sample, delim = "_", names = c("specimen_id", "region")) |>
+  filter(region == "D") |>       # only dorsal measurements
+  select(-id)                    # drop the id column
+```
+
+Note that `==` *tests* whether two things are equal, while `=` (or `<-`) *assigns* a value. Other useful tests are `!=`, `>`, `<`, `%in%` and you can combine them with `&` (and) and `|` (or).
+
+Let's store a cleaned version as a new object. It's good practice not to overwrite the raw data, so that you can always go back.
+
+```{r}
+spec_clean <- spec |>
+  separate_wider_delim(sample, delim = "_", names = c("specimen_id", "region")) |>
+  select(-id) |>
+  mutate(region = if_else(region == "D", "dorsal", "ventral"))   # nicer labels
+
+spec_clean
+```
+
+`mutate()` creates a new column, or here, overwrites an existing one.
+
+::: question
+**Question:** Using `filter()`, how many measurements do we have for tadpole 10?
+:::
+
+::: answer
+**Answer**
+
+```{r}
+spec_clean |>
+  filter(specimen_id == "10") |>
   nrow()
 ```
 
-Note that for the functions that receive an input, you no longer have to specify the `data` argument. With this basic example, it is hard to justify using the pipe, but as we continue on in this practical, you will see that pipes allow for a much more legible code structure, with less redundancy (e.g. no need to call the data object every time).
+Note the quotes: after splitting a text column, `specimen_id` is still text (`<chr>`), not a number. Keep that in mind, it will bite us in section 5.
+:::
 
-#### 2. Select, filter and arrange
+## 3. Wide to long: `pivot_longer()`
 
-If you are mostly working with base R, then you will most likely rely heavily on `subset()`, Boolean operators `TRUE/FALSE` and row and column indices `[row-number,column-number]` to filter, select and sort your data. The tidyverse can do much of the same, but with a more intuitive grammar.
-
-Lets subset the same dataset to only include dorsal measurements (`filter()` rows), and then keep (`select()` columns) only the specimen id and reflectance measurements. Then we can sort (`arrange()`) it by the specimen id column.
-
-```{r}
-dat_spect %>%
-  filter(id>20) %>% # specify rows to keep
-  select(-sample) %>% # specify columns to keep (or with a minus, which ones to drop)
-  arrange(`360nm`) # specify row order based on column values
-```
-
-#### 3. Mutate, separate (and strings)
-
-Creating a new variable in the tidyverse uses the `mutate()` function. The most basic use, would be something like this:
-
-```{r}
-dat_spect %>%
-  select(id, sample, `360nm`, `370nm`) %>% # select just the first few columns, for now.
-  mutate("Species"="Pelobates cultripes") %>% # add a new column with a character vector
-  mutate("additive_values"=`360nm`+`370nm`) # add a new column using some sort of operation
-```
-
-Note that new columns are added at the end of the dataframe.
-  
-
-By looking at the `sample` column, we can see that there is some relevant data hidden in there. This variable seems to be composed of a sample number followed by D = Dorsal, V = Ventral. Let's see if we can extract that information and structure it into separate columns.
-  
-We can do this most easily with the canned `separate()` function, which is in a way a wrapper around mutate. 
-
-```{r}
-dat_spect %>%
-  separate(col=sample, into=c("specimen_id","position"), sep="_")
-```
-
-As you can see, it has split the `sample` column into two new columns, has removed the original column and has positioned the new columns where the old one was.  
-
-Up until now, we have manipulated data, but we have not actually greated any data. We can make those operations more permanent, by storing them as a new object. I generally don't recommend to overwrite the original object (i.e. saving with the same name) because this can lead to issues when going back up to earlier parts of code, so let's creat e new one here, and while we are at it, let's remove the `id` column that we don't want anymore.
-
-```{r}
-dat_clean<-dat_spect %>%
-  separate(col=sample, into=c("specimen_id","position"), sep="_") %>%
-  select(-id)
-
-dat_clean
-```
-
-As a note, if we want more control over how to separate or create new variables from existing ones when working with strings (characters), the tidyverse leans heavily on the `stringr` package. Most functions are self explanatory and start with "str_". These are very powerful functions because they work with `regular expressions` (patterns). Definitely worth getting familarized with, and we might see those pop up in the next tutorial. 
-
-
-#### 4. Grouping and summarizing!
-
-We have at least two measurements per sample. Going forward, we might want to summarise that into just a single mean value per sample. We can do that very easily using the `group_by()` and `summarise()` functions.
-
-```{r}
-dat_clean %>%
-  group_by(specimen_id, position) %>% # group by one or more columns
-  summarise(mean_360=mean(`360nm`)) # use summarise to create a new variable, and apply a function to it
-```
-
-We now have a new data frame with only 16 rows (single rows per specimen+position combination), and we have a new column called "mean" which is the mean of the 360nm reflectance values.
-
-It is much more powerful however... we could for example apply more than one summarizing function:
-
-```{r}
-dat_clean %>%
-  group_by(specimen_id, position) %>% 
-  summarise(mean=mean(`360nm`),
-            sd=sd(`360nm`)) 
-```
-
-Or we can summarise many columns at once
-
-```{r}
-dat_clean %>%
-  group_by(specimen_id, position) %>% 
-  summarise_all(mean) 
-```
-
-This is what we set out to do, so lets save this data object and lets make sure we drop the grouping variable, just as good practice. We will also do one additional step.
-
-```{r}
-dat_mean<-dat_clean %>%
-  group_by(specimen_id, position) %>% 
-  summarise_all(mean)  %>%
-  ungroup()
-
-dat_mean
-```
-
-#### 5. left join, right join, inner join, full join!
-
-Any SQL people out there? Often, we have more than one dataset or table and we want to join them based on a reference variable. These "join" operations can go in different directions, depending on which table you want to complete:\
-![](../assets/img/sql-joins.png)
-
-You will most likely use `left_join()` most, where you wish to pull additional data from a second table into your first/primary table. Let's load the second data table that we have, which provides additional information on the experiment.
-
-```{r}
-dat_exp<-read_csv("../data/experiment_data.csv")
-dat_exp
-```
-
-This table provides extra information on what background each of our 8 tadpole was reared on. We can use the `specimen_id` column to match this information with the `sample` column in our dataset
-
-```{r eval=F}
-dat_mean %>%
-  left_join(dat_exp)
-```
-
-You should get an error here! I have purposefully left this error in here to demonstrate that the `join` functions will automatically look for one or more variables (columns) with the same name to use as the joining variable, but if these are of different data classes (in this case one is numeric and the other is a character string), it won't know what do to. We can fix that by just changing the data class for one of them. Lets do that, and lets save our new data object.
-
-```{r}
-dat_final<-dat_mean %>% # create a new object
-  mutate(specimen_id=as.numeric(specimen_id)) %>% # overwrite specimen_id as numeric variable
-  left_join(dat_exp) %>% # pull over extra columns from the dat_exp table
-  select(specimen_id, position, background, everything()) # arrange the columns
-
-dat_final
-```
-
-#### 6. Pivot longer and wider
-
-When one variable is nested within another variable, this information can be stored as either a "wide" table, or a "long" table. (Think about multiple species in a genus, or multiple morphological measurements taken from a single animal).
+Our table is **wide**: one row per measurement, one column per wavelength. Most tidyverse tools (and ggplot in particular) prefer **long** data: one row per observation, with the variable name in one column and the value in another.
 
 ![](../assets/img/longvswide.png)
 
-One way of thinking about it is that wide tables have a single ID column and then many value columns, whereas a long table has many ID columns and only a single value column. Coming from Excel, and base R, we are probably more familiar with wide tables, but the tidyverse really likes long tables. To switch between them, we use `pivot_longer()` and `pivot_wider()`.
-
-Lets take another look at our final dataset
-
 ```{r}
-dat_final
+spec_long <- spec_clean |>
+  pivot_longer(cols = ends_with("nm"),      # which columns to stack
+               names_to = "wavelength",     # their names go here
+               values_to = "reflectance") |> # their values go here
+  mutate(wavelength = parse_number(wavelength))   # "360nm" -> 360
+
+spec_long
 ```
 
-> *Question:* Is the dataset long or wide?
+::: question
+**Question:** The wide table had 34 rows. How many does the long table have, and why?
+:::
 
-`r hide("Show Answer")`
+::: answer
+**Answer**
 
--   Although there are some "long" aspects to the table (we have more than one sample information column: specimen id, position, background) and these do not consist of unique rows.
--   If we are interested in the reflectance measurements, this table is primarily "wide", with each reflectance measurement for each wavelength in its own row.
+`34 × 39 = 1326`. Each of the 39 wavelength columns of every row became its own row.
 
-`r unhide()`
+**This is the single most important trick for the next practical:** an RNA-seq count matrix is a wide table (genes × samples), and we will pivot it to long format to plot it.
+:::
+
+## 4. Summarise by group
+
+Each sample was measured several times. Let's average those repeated measurements. `group_by()` declares the groups and `summarise()` computes one value per group.
 
 ```{r}
-## lets reshape it!
-dat_long<-dat_final %>%
-  pivot_longer(-c(specimen_id, position, background), names_to = "wavelength", values_to = "reflectance")
+spec_mean <- spec_long |>
+  group_by(specimen_id, region, wavelength) |>
+  summarise(reflectance = mean(reflectance)) |>
+  ungroup()    # good habit: drop the grouping when you're done
 
-dat_long
-
-## while we are at it, lets remove the units for the wavelengths
-dat_long<-dat_long %>%
-  mutate(wavelength=str_remove(wavelength, "nm") %>%
-           as.numeric()) # notice that I am using a pipe within a function. this is also possible!
-
-dat_long
+spec_mean
 ```
 
-Although this may seem trivial or even unnecessary at first glance, it is a hugely important data transformation technique, especially in combination with `group_by()` and plotting.
+::: question
+**Question:** How many tadpoles were measured? Use `distinct()` or `group_by()` + `summarise(n = n())`, or `count()`.
+:::
 
-### Visualizing data with ggplot2
-
-A package of the tidverse that many of you may know already is `ggplot2`. To build plots using ggplot takes three general steps.
-
-#### 1. Create a new ggplot object
-
-To build a plot we have to define two basic aspects
-
-1\. what is our dataset? - defined by `data`
-
-2\. what variables do we want to plot? - defined by mapping the aesthetics, or `mapping=aes()`. Aesthetics are a very important part of plotting with ggplot.
+::: answer
+**Answer**
 
 ```{r}
-ggplot(data=dat_long,
-       mapping=aes(x=wavelength, y=reflectance))
+spec_mean |>
+  distinct(specimen_id)
+
+# or count how many rows each tadpole and region has
+spec_mean |> 
+  group_by(specimen_id) %>%
+  count(region)
 ```
 
-#### 2. Add plot layers
+Eight tadpoles, each with a dorsal and a ventral spectrum of 39 wavelengths.
+:::
 
-Once the plot as been created, you can add any plot layer you like, using `geoms`. For example, the x and y data as points. *Note: to add plot elements or layers, we use `+`, which operate similarly to pipes*.
+## 5. Join tables: `left_join()`
+
+The background treatment is in a separate file.
 
 ```{r}
-dat_long %>% # we can also pipe the data to the plot. This is useful if we want to manipulate it first
-  filter(specimen_id==10) %>% # keep only one sample (10)
-  ggplot(mapping=aes(x=wavelength, y=reflectance)) +
+exp_design <- read_csv("../data/experiment_data.csv")
+exp_design
+```
+
+`left_join()` keeps every row of the first (left) table and adds the matching columns from the second, matching rows on a shared "key" column.
+
+![](../assets/img/sql-joins.png)
+
+```{r, error=TRUE}
+spec_mean |>
+  left_join(exp_design, by = "specimen_id")
+```
+
+This fails on purpose. In `spec_mean`, `specimen_id` is text (`"7"`); in `exp_design` it is a number (`7`). R won't match a number to text. Fix the type first:
+
+```{r}
+spec_final <- spec_mean |>
+  mutate(specimen_id = as.numeric(specimen_id)) |>
+  left_join(exp_design, by = "specimen_id")
+
+spec_final
+```
+
+Mismatched IDs (types, spelling, `"7D"` vs `"7_D"`) are the most common bug when you combine sample sheets with sequencing data. Always check the result of a join!
+
+## 6. Plotting with ggplot2
+
+Every ggplot has three parts:
+
+1.  the **data** (`ggplot(data)`),
+2.  the **aesthetic mappings**: which columns go on x, y, colour, … (`aes()`),
+3.  one or more **geoms** (geometries): how to draw them (`geom_point()`, `geom_line()`, `geom_boxplot()`, …), added with `+`.
+
+The basics:
+
+```{r}
+# step 1 - pass data to a plot and decide what your axes are
+spec_final |>
+  ggplot(aes(x = wavelength, y = reflectance))
+
+# step 2 - add "geoms"
+spec_final |>
+  ggplot(aes(x = wavelength, y = reflectance)) +
   geom_point()
+
 ```
 
-Different geoms allow for different data visualisation. Let's draw lines instead of dots.
+From there, lets customize:
 
 ```{r}
-# line graph
-dat_long %>% # we can also pipe the data to the plot. This is useful if we want to manipulate it first
-  filter(specimen_id==10) %>% # keep only one sample (10)
-  ggplot(mapping=aes(x=wavelength, y=reflectance, group=position)) + # add grouping to have different lines for dorsal and ventral measurements
+spec_final |>
+  filter(specimen_id == 10) |> # we can filter what data we want to plot
+  ggplot(aes(x = wavelength, y = reflectance, colour = region)) + # we can add colours
   geom_line()
 ```
 
-#### 3. Styling visualizations
+Mapping a column to `colour` *inside* `aes()` colours by data. A fixed colour goes *outside* `aes()`, e.g. `geom_line(colour = "red")`.
 
-Different styling can be added at different parts of the build.
-
-Adding a fixed colour is done outside the aes()
+Now all eight tadpoles. We split the plot into panels with `facet_wrap()`, and use `group` to tell ggplot which points belong to the same line.
 
 ```{r}
-dat_long %>% # we can also pipe the data to the plot. This is useful if we want to manipulate it first
-  filter(specimen_id==10) %>% # keep only one sample (10)
-  ggplot(mapping=aes(x=wavelength, y=reflectance, group=position, color=position)) + # add grouping to have different lines for dorsal and ventral measurements
-  geom_line()
-```
-
-General theme elements can be manipulated both with canned theme functions, or manually
-
-```{r}
-# line graph
-dat_long %>% # we can also pipe the data to the plot. This is useful if we want to manipulate it first
-  filter(specimen_id==10) %>% # keep only one sample (10)
-  ggplot(mapping=aes(x=wavelength, y=reflectance, group=position, color=position)) + # colour replaces grouping for have different lines for dorsal and ventral measurements
-  geom_line() +
-  ## add a title
-  ggtitle("Spectral reflectances of dorsal and ventral skin") +
-  ## apply a canned theme
-  theme_classic()
-```
-
-> *Question:* What does this plot tell us?
-
-`r hide("Show Answer")`
-
--   The dorsal skin essentially reflects no light (i.e. it is dark)
--   The ventral skin reflects more light overall (i.e. area under the curve is greater)
--   The ventral skin has higher reflectances at higher wavelengths. Ventral skin is therefore in the yellow-red range, not in the violet-blue range.
-
-![](../assets/img/visual_spectrum.jpg)
-
-`r unhide()`
-
-#### 4. Faceting
-
-So far, we have only plotted the dorsal and ventral spectra of a single specimen. We could remove the filter, and plot all samples at once.
-
-```{r}
-dat_long %>%
-  ggplot(mapping=aes(x=wavelength, y=reflectance, group=paste(specimen_id, background, position))) + 
-  geom_line() +
-  theme_classic()
-```
-
-However, here we had to do a rather awkward grouping by pasting the three variables together and in general, it is a little difficult to make out anything here. GGplot is great for organizing multiple plots for groups of data that share one or both axes. This is done with `facet_wrap()`. Let's give that a go.
-
-```{r}
-dat_long %>%
-  ggplot(mapping=aes(x=wavelength, y=reflectance, group=specimen_id, color=background)) + # add grouping to have different lines for dorsal and ventral measurements
-  geom_line() +
-  facet_wrap(~position) +
-  theme_classic()
-```
-
-We now have the dorsal and ventral spectra split into the two plots that share the same y-axis and we can identify the samples from the different experimental treatments with colours. We could facet this plot two ways as well, using `facet_grid()`.
-
-```{r}
-dat_long %>%
-  ggplot(mapping=aes(x=wavelength, y=reflectance, group=specimen_id)) + # add grouping to have different lines for dorsal and ventral measurements
-  geom_line() +
-  facet_grid(position~background) +
-  theme_classic()
-```
-
-As one final exercise, lets use some of ggplot's built in summarizing functions to plot a smoothed line through each
-
-```{r}
-dat_long %>%
-  ggplot(mapping=aes(x=wavelength, y=reflectance, group=background,color=background)) + # drop the grouping variable here
-  geom_smooth(stat="smooth", method="loess", span=0.2) + # fit loess smoothing with a more relaxed smoothing span
-  facet_wrap(~position) +
-  theme_classic()
-```
-
-> *Question:* What can we conclude from this?
-
-`r hide("Show Answer")`
-
--   The dorsal skin is always darker (reflects less) than the ventral skin, regardless of treatments
--   For both dorsal and ventral skins, tadpoles reared on black backgrounds are darker (reflect less)
--   the shapes of the curves are more or less the same (higher reflectance of longer wavelengths) and so the hue is fairly similar across treatments, only the overall brightness (the area under the curves) is different.
-
-`r unhide()`
-
-### Exercise
-
-> *Question:* If we assume that the total area under the curve represents the overall brightness, plot the reaction norms of dorsal and ventral brightness for tadpoles from black versus white backgrounds. You can show these as boxplots, or if you can, show the mean reaction norms with standard deviation error bars.
-
-`r hide("Show Answer")`
-
-```{r}
-# calculate area under the curve for each specimen
-dat_area<-dat_long %>%
-  group_by(specimen_id, position, background) %>%
-  summarise(brightness=sum(reflectance)) %>%
-  ungroup()
-
-# plot boxplot
-dat_area %>%
-  ggplot(aes(x=background, y=brightness, fill=position)) +
-  geom_boxplot()
-
-# calculate means and sd and plot as reaction norms
-dat_area%>%
-  group_by(position, background) %>%
-  mutate(mean_brightness=mean(brightness),
-         sd_brightness=sd(brightness)) %>%
-  ggplot(aes(x=background, color=position)) +
-  geom_point(aes(y=brightness)) +
-  geom_point(aes(y=mean_brightness), size=4) +
-  geom_line(aes(y=mean_brightness, group=position)) +
-  geom_errorbar(aes(ymin=mean_brightness-sd_brightness, ymax=mean_brightness+sd_brightness), width=0.1) +
+spec_final |>
+  ggplot(aes(x = wavelength, y = reflectance, colour = background, group = specimen_id)) +
+  geom_line(linewidth = 1) +
+  facet_wrap(~ region) +
+  scale_colour_manual(values = c(black = "black", white = "grey70")) +
+  labs(x = "Wavelength (nm)", y = "Reflectance (%)") +
   theme_bw()
 ```
 
-`r unhide()`
+::: question
+**Question:** What does this plot tell us?
+:::
 
-### Final comments:
+::: answer
+**Answer**
 
--   Switching to the tidyverse can be a little daunting at first and may seem redundant. Many things can be done in base R. However, it is a powerful too for complex data organization and manipulation.
--   Learn by doing! As with any programming language, the best way to learn is to just get your hands dirty. Your regular google search should be "how do i _____ using the tidyverse?".
--   Don't be afraid to use ChatGPT, but try it yourself first, ask for specific bits of code, not everything, and make an effort to understand what each step of the code is doing.
+![](../assets/img/visual_spectrum.jpg)
+
+- Ventral skin reflects much more light than dorsal skin: it is paler, whatever the background.
+- On both sides, tadpoles reared on black backgrounds reflect less light: they are darker.
+- The curves have similar shapes (rising towards longer wavelengths), so hue changes little. Mostly **brightness** changes.
+- So we have a fixed, developmental difference (dorsal vs ventral) and a plastic response (black vs white) in the same animals.
+:::
+
+## Exercise: brightness reaction norms
+
+A **reaction norm** shows how a phenotype changes across environments: environment on the x-axis, phenotype on the y-axis, one line per genotype (or, here, per body region).
+
+::: question
+**Task:** Use mean reflectance across all wavelengths as a measure of brightness. Calculate one brightness value per tadpole and region, then plot brightness (y) against background (x), coloured by region. Show the individual tadpoles as points and the mean per group connected by a line.
+
+*Hints:* `group_by()` + `summarise()`; then `ggplot()` with `geom_point()`. For group means, look up `stat_summary()`. In R, `?stat_summary` opens the help page.
+:::
+
+::: answer
+**Answer**
+
+```{r}
+brightness <- spec_final |>
+  group_by(specimen_id, background, region) |>
+  summarise(brightness = mean(reflectance)) |>
+  ungroup() |>
+  mutate(background = factor(background, levels = c("white", "black")))  # order on the x-axis
+
+brightness
+
+brightness |>
+  ggplot(aes(x = background, y = brightness, colour = region, group = region)) +
+  geom_point(alpha = 0.5, size = 2, position = position_jitter(width = 0.05, seed = 1)) +
+  stat_summary(fun = mean, geom = "line", linewidth = 1) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.1) +   # mean ± standard error
+  stat_summary(fun = mean, geom = "point", size = 4) +
+  labs(x = "Rearing background", y = "Brightness (mean reflectance, %)") +
+  theme_bw()
+```
+
+- Both regions are darker on a black background: plasticity.
+- Ventral skin is always brighter: a fixed developmental difference.
+- Are the lines parallel? If not, the two regions respond to the background *differently*. That is a region × background **interaction**, and it is exactly the question we will ask of every gene in the RNA-seq practical.
+- Careful: whether lines look parallel depends on the scale. In absolute terms ventral skin loses more brightness (\~24 vs \~11 percentage points), but in relative terms dorsal skin changes more (it loses \~70% of its brightness, ventral \~50%). Try adding `scale_y_log10()` to the plot. DESeq2 works on a log scale, so its interactions are about *relative* (fold) changes.
+:::
+
+## Take-home
+
+- Raw data is rarely in the shape you need. `separate`, `mutate`, `pivot_longer`, `summarise` and `left_join` will get you there 90% of the time.
+- **Check after every join.** Did the number of rows change? Are there unexpected `NA`s?
+- Long data + ggplot + `facet_wrap()` = quick, informative plots.
+- Learn by doing. Search "how do I … in the tidyverse", and use AI assistants for specific steps. Run the code line by line and make sure you understand what each line does.
+- Cheat sheets: [dplyr](https://rstudio.github.io/cheatsheets/data-transformation.pdf), [tidyr](https://rstudio.github.io/cheatsheets/tidyr.pdf), [ggplot2](https://rstudio.github.io/cheatsheets/data-visualization.pdf).

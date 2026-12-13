@@ -1,0 +1,550 @@
+---
+title: "Differential Gene Expression Analysis with DESeq2"
+subtitle: |
+  New Technologies for Developmental Evolutionary Biology Studies
+author:
+- name: "H. Christoph Liedtke"
+  affiliation: "Estación Biológica de Doñana"
+date: '2026-12-10'
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    includes:
+      in_header: ../assets/practical_style.html
+params:
+  answers: TRUE
+editor_options:
+  chunk_output_type: inline
+---
+
+```{r setup, include=FALSE}
+# Knit with params = list(answers = TRUE) to run all code and show the output.
+# Questions are in blue boxes, answers in green boxes. In the knitted HTML the
+# answers are collapsed behind a "Show answer" button.
+knitr::opts_chunk$set(echo = TRUE,
+                      eval = params$answers,
+                      message = FALSE,
+                      warning = FALSE,
+                      fig.width = 10,
+                      fig.height = 6)
+```
+
+## Background
+
+Spadefoot toad tadpoles have a fixed dorso-ventral gradient in pigmentation (dark back, pale belly), and they also darken or lighten depending on the background they are reared on. In the last practical we saw both effects in the skin reflectance spectra. Now we ask: **what happens to gene expression underneath?**
+
+The experiment has two factors, each with two levels:
+
+| Factor       | Levels          | Type of effect         | Comparison           |
+|------------------|------------------|------------------|------------------|
+| `region`     | dorsal, ventral | fixed, developmental   | **within** a tadpole |
+| `background` | white, black    | plastic, environmental | **between** tadpoles |
+
+Each of the 6 sequenced tadpoles (3 per background) gave **two** skin samples, one dorsal and one ventral, so we have 12 RNA-seq libraries.
+
+We start in the middle of a typical RNA-seq workflow. The following has already been done (usually with a pipeline such as [nf-core/rnaseq](https://nf-co.re/rnaseq)):
+
+1.  Ran the experiment, extracted and sequenced RNA
+2.  Cleaned reads and checked their quality
+3.  Quantified expression per transcript by pseudo-aligning reads to the *Pelobates cultripes* reference with [salmon](https://combine-lab.github.io/salmon/)
+4.  Summarised transcripts to genes and combined all samples with [tximport](https://bioconductor.org/packages/release/bioc/vignettes/tximport/inst/doc/tximport.html)
+5.  Kept only protein-coding nuclear genes
+
+Today we will:
+
+1.  Load and explore the count data
+2.  Check how samples relate to each other with a PCA
+3.  Fit models to every gene and find differentially expressed genes (DEGs)
+4.  Look at what the melanin-synthesis genes are doing
+
+::: note
+**How to use this document:** questions are in **blue** boxes, answers in **green** boxes. Try each question before you read the answer!
+:::
+
+## Prepare the environment
+
+```{r}
+# Run once if these are not installed:
+# install.packages(c("tidyverse", "ggrepel", "plotly", "BiocManager"))
+# BiocManager::install("DESeq2")
+
+library(DESeq2)
+library(tidyverse)   # load after DESeq2 (see below)
+library(ggrepel)
+```
+
+DESeq2 brings along Bioconductor packages that also define functions called `count()`, `rename()`, `slice()` and others. Whichever package is loaded **last** has priority. If you ever get a strange error from a tidyverse function, write it in full, e.g. `dplyr::count()`.
+
+## 1. Load and explore the data
+
+```{r}
+txi <- readRDS("../data/salmon_gene_counts.rds")
+```
+
+An `.rds` file stores a single R object, saved with `saveRDS()`. It is handy for things that aren't simple tables, like this one.
+
+::: question
+**Question:** What kind of object is `txi`, and what is in it?
+:::
+
+::: answer
+**Answer**
+
+```{r}
+class(txi)
+names(txi)
+dim(txi$counts)
+txi$counts[1:5, 1:6]
+```
+
+It is a **list** with four elements:
+
+- `counts`: estimated number of reads per gene (rows) per sample (columns). **This is what DESeq2 models.**
+- `abundance`: TPM (transcripts per million). Counts corrected for gene length and sequencing depth. Good for comparing genes *within* a sample, but not what we give to DESeq2.
+- `length`: the effective length of each gene in each sample. DESeq2 uses it as a correction (longer genes get more reads).
+- `countsFromAbundance`: a note on how the counts were made (`"no"` = straight from salmon).
+
+32,531 genes × 12 samples. Sample names are tadpole number + `D`/`V`.
+:::
+
+## 2. The sample table
+
+DESeq2 needs to know which sample belongs to which group. The background treatment is in `experiment_data.csv`, and region and tadpole are hidden in the sample names. This is the same wrangling we did in the tidyverse practical.
+
+```{r}
+exp_design <- read_csv("../data/experiment_data.csv")
+
+sample_info <- tibble(sample_id = colnames(txi$counts)) |>
+  mutate(specimen_id = parse_number(sample_id),          # "10V" -> 10
+         region = if_else(str_ends(sample_id, "D"), "dorsal", "ventral")) |>
+  left_join(exp_design, by = "specimen_id") |>
+  mutate(region = factor(region, levels = c("dorsal", "ventral")),
+         background = factor(background, levels = c("white", "black")))
+
+sample_info
+```
+
+We turn `region` and `background` into **factors** and set the order of the levels. The first level is the **reference**. Here dorsal skin and white background are the baseline, and effects are estimated relative to them. If you don't set levels, R picks them alphabetically.
+
+::: question
+**Question:** How many replicates are there per region per background? Are any tadpoles from the phenotype data missing?
+:::
+
+::: answer
+**Answer**
+
+```{r}
+sample_info |>
+  dplyr::count(region, background) # remember to call dyplr:: specifically here (see earlier)
+
+# tadpoles that were measured but not sequenced
+anti_join(exp_design, sample_info, by = "specimen_id")
+```
+
+- 3 replicates per group, 12 samples in total. That's typical for RNA-seq, and quite few for statistics.
+- Tadpoles 9 and 12 were measured with the spectrophotometer but not sequenced.
+- Each tadpole appears **twice**, once dorsal and once ventral. The samples are not all independent. We come back to that at the end.
+:::
+
+## 3. Make a DESeqDataSet
+
+`DESeqDataSetFromTximport()` combines counts, gene lengths and the sample table into one object. The `design` formula tells DESeq2 which model to fit to every gene:
+
+```{r}
+# sanity check: are samples in the same order in both tables?
+all(colnames(txi$counts) == sample_info$sample_id)
+
+dds <- DESeqDataSetFromTximport(txi,
+                                colData = sample_info,
+                                design = ~ region + background)
+dds
+```
+
+This is an **additive** model: for every gene, expression is modelled as a region effect plus a background effect. In reaction-norm terms, it assumes that the dorsal and ventral reaction norms of each gene are **parallel** (on a log scale): the background shifts expression by the same factor in both skin regions. We'll check whether that is reasonable at the end.
+
+### Look at the raw counts
+
+Always plot your data before modelling it.
+
+```{r}
+## do this for one sample
+sevenD<-counts(dds) |>
+  as_tibble() |>
+  pull(`7D`)
+
+hist(log10(sevenD+1),breaks =30)
+
+# or all of them at ones:
+counts(dds) |>
+  as_tibble(rownames = "gene_id") |>
+  pivot_longer(-gene_id, names_to = "sample_id", values_to = "count") |>
+  ggplot(aes(x = count + 1)) +          # +1 so that zeros survive the log scale
+  geom_histogram(bins = 30) +
+  scale_x_log10() +
+  facet_wrap(~ sample_id) +
+  labs(x = "reads per gene + 1 (log scale)", y = "number of genes") +
+  theme_bw()
+```
+
+::: question
+**Question:** What do these distributions tell you?
+:::
+
+::: answer
+**Answer**
+
+- A big spike at zero: many genes are not expressed (or barely detected) in skin.
+- The rest spans several orders of magnitude, from a handful of reads to hundreds of thousands. This is very much not normally distributed.
+- All samples look similar, so no sample failed badly.
+:::
+
+### Remove genes that are (almost) never detected
+
+Genes with hardly any reads carry no information and only add to the multiple-testing burden. A common rule: keep genes with at least 10 reads in at least as many samples as the smallest group (3).
+
+```{r}
+keep <- rowSums(counts(dds) >= 10) >= 3
+table(keep)
+
+dds <- dds[keep, ]
+dds
+```
+
+## 4. Exploring sample relationships: PCA
+
+With \~15,000 genes per sample, we need to reduce dimensions to see how samples relate to each other. Before a PCA we need to transform the counts, because:
+
+1.  samples have different sequencing depths, and
+2.  in count data, the variance grows with the mean, so highly expressed genes would dominate the PCA.
+
+The **variance stabilising transformation** (`vst()`) deals with both. It returns values on a roughly log2 scale.
+
+```{r}
+vsd <- vst(dds, blind = TRUE)   # blind = TRUE: ignore the design, good for unbiased QC
+assay(vsd)[1:5, 1:6]
+```
+
+DESeq2 has a built-in PCA plot, but let's take its data and make our own plot.
+
+```{r}
+pca_data <- plotPCA(vsd, intgroup = c("region", "background"), ntop = 500, returnData = TRUE)
+percent_var <- round(100 * attr(pca_data, "percentVar"))
+
+ggplot(pca_data, aes(PC1, PC2, colour = background, shape = region, label = name)) +
+  geom_point(size = 4) +
+  geom_text_repel(colour = "grey30") +
+  scale_colour_manual(values = c(white = "grey70", black = "black")) +
+  labs(x = paste0("PC1: ", percent_var[1], "% variance"),
+       y = paste0("PC2: ", percent_var[2], "% variance"),
+       title = "PCA of the 500 most variable genes") +
+  coord_fixed() +
+  theme_bw()
+```
+
+::: question
+**Question:** What patterns do you see?
+:::
+
+::: answer
+**Answer**
+
+- PC1 mostly separates black from white backgrounds; PC2 separates dorsal from ventral skin. Background and region explain similar amounts of variation (\~28% and \~27%).
+- The groups are not perfectly separated. Sample `21D` (white background) sits with the black-background dorsal samples. Is it a mislabelled sample, a tadpole that didn't respond, or just biological variation? With n = 3 you can't tell, and you should not remove a sample just because it doesn't fit. You would want a reason (QC metrics, lab notes).
+- Ventral samples of the same background are more spread out along PC1 than dorsal ones.
+:::
+
+## 5. Fitting the model
+
+### Why not just do 15,000 t-tests?
+
+RNA-seq counts have some awkward properties:
+
+- Counts are discrete, often low, and include many zeros.
+- Libraries differ in total size
+- Longer genes get more reads.
+- Variance is greater than the mean (**overdispersion**), and grows with expression level.
+- Few replicates (usually 3) make per-gene variance estimates very noisy.
+- We test thousands of genes, so we will get many false positives by chance.
+
+`DESeq()` deals with these in one command:
+
+1.  **Size factors**: normalise for library size (and gene length, from tximport).
+2.  **Dispersion**: estimate gene-wise variability, then *share information across genes*. Noisy estimates are pulled towards the trend of genes with similar expression. This is what makes n = 3 workable.
+3.  **Negative binomial GLM**: fit the design formula to each gene. The coefficients are log2 fold changes (LFC).
+4.  **Wald test**: is a coefficient different from 0? Then the p-values are adjusted for multiple testing with the Benjamini–Hochberg **false discovery rate** (FDR). With `padj < 0.05`, about 5% of the genes we call significant are expected to be false positives.
+
+```{r}
+dds <- DESeq(dds)
+```
+
+*We seem to overwrite `dds`, but `DESeq()` actually adds the results to the same object.*
+
+```{r}
+resultsNames(dds)
+```
+
+### What do the coefficients mean?
+
+| Coefficient | Question it answers |
+|------------------------------------|------------------------------------|
+| `region_ventral_vs_dorsal` | ventral vs dorsal skin, accounting for background (the fixed, developmental difference) |
+| `background_black_vs_white` | black vs white background, accounting for region (the plastic response) |
+
+The name tells you the direction: `black_vs_white` means positive LFCs are higher on **black**, and white (the reference level we set) is the baseline.
+
+```{r}
+res_region <- results(dds, name = "region_ventral_vs_dorsal", alpha = 0.05)
+res_bg     <- results(dds, name = "background_black_vs_white", alpha = 0.05)
+
+summary(res_region)
+summary(res_bg)
+```
+
+`summary()` reports genes with positive (up) and negative (down) LFC at `padj < 0.05`. "Up" means higher in the first-named group (*ventral* in `ventral_vs_dorsal`, *black* in `black_vs_white`).
+
+::: question
+**Question:** Which has the bigger effect on gene expression: skin region or rearing background? Does that surprise you?
+:::
+
+::: answer
+**Answer**
+
+- The background changes the expression of \~2,500 genes, almost four times as many as the dorso-ventral difference (\~670).
+- That may be surprising: the dorso-ventral pattern is the more striking difference in colour, and it is built in during development. But the background affects the whole animal (hormones, stress, behaviour, probably also growth and physiology), whereas the dorso-ventral difference is mainly about pigment cells and skin structure.
+- It is also a reminder that DEG counts depend on power and noise, not only on biology. The background comparison is between tadpoles, the region comparison within tadpoles (see *Going further*).
+:::
+
+### Inside a results table
+
+```{r}
+res_bg
+```
+
+- `baseMean`: mean normalised count across all samples
+- `log2FoldChange`: effect size. LFC = 1 means 2× higher, LFC = −1 means half as high
+- `lfcSE`: standard error of the LFC
+- `stat`: Wald statistic (LFC / lfcSE)
+- `pvalue`, `padj`: raw and FDR-adjusted p-values
+
+::: question
+**Question:** Some `pvalue` or `padj` values are `NA`. Why?
+:::
+
+::: answer
+**Answer**
+
+```{r}
+# genes with out a p-value  or padj
+res_bg |>
+  as_tibble(rownames = "gene_id") |>
+  filter(is.na(pvalue) | is.na(padj)) |>
+  arrange(baseMean)
+
+```
+
+DESeq2 sets these to `NA` on purpose:
+
+- `padj = NA` only: **independent filtering**. Genes with very low mean counts have almost no chance of being significant, so DESeq2 leaves them out of the multiple-testing correction. This gains power for the rest.
+- `pvalue = NA` as well: a **count outlier** was detected for this gene (Cook's distance), so DESeq2 won't trust the test. With only 3 replicates per group, one weird sample can drive a result.
+:::
+
+## 6. Volcano plots
+
+A volcano plot shows effect size (LFC) on the x-axis against significance (−log10 padj) on the y-axis. Each dot is a gene. Let's look at the plastic response: black vs white background.
+
+```{r}
+res_bg |>
+  as_tibble(rownames = "gene_id") |>
+  drop_na(padj) |>
+  ggplot(aes(x = log2FoldChange, y = -log10(padj))) +
+  geom_point(alpha = 0.5, shape = 16) +
+  labs(title = "Black vs white background") +
+  theme_bw()
+```
+
+Genes to the right are more expressed on black backgrounds, genes to the left on white backgrounds. The higher a gene sits, the stronger the evidence.
+
+Let's highlight genes with `padj < 0.05` and at least a 2-fold change (\|LFC\| ≥ 1):
+
+```{r}
+volcano_data <- res_bg |>
+  as_tibble(rownames = "gene_id") |>
+  drop_na(padj) |>
+  mutate(significant = padj < 0.05 & abs(log2FoldChange) >= 1)
+
+volcano_data |>
+  ggplot(aes(x = log2FoldChange, y = -log10(padj), colour = significant)) +
+  geom_point(alpha = 0.5, shape = 16) +
+  scale_colour_manual(values = c(`FALSE` = "grey70", `TRUE` = "firebrick")) +
+  labs(title = "Black vs white background") +
+  theme_bw()
+```
+
+*Filtering on LFC after the test is fine for a plot, but it is not a test. To formally test for changes larger than 2-fold, use `results(dds, ..., lfcThreshold = 1)`.*
+
+### What are these genes?
+
+Gene IDs like `PECUL23A000004` mean nothing to us. *P. cultripes* has no functional studies of its own, so we borrow annotations by **homology**: each gene was matched (with BLAST-like searches) to its most similar protein in the frog model *Xenopus tropicalis*.
+
+```{r}
+annotations <- read_csv("../data/annotations.csv")
+annotations
+```
+
+::: question
+**Question:** Do all of our expressed genes have a *Xenopus* match with a gene name? What does that mean for the interpretation?
+:::
+
+::: answer
+**Answer**
+
+```{r}
+expressed <- tibble(gene_id = rownames(dds)) |>
+  left_join(annotations, by = "gene_id")
+
+expressed |>
+  summarise(n_genes        = n(),
+            no_match       = sum(is.na(xen_pep_id)),
+            no_gene_symbol = sum(is.na(xen_gene_symbol)))
+```
+
+- About 500 of the \~15,000 expressed genes (3–4%) have no *Xenopus* match at all. These could be fast-evolving or lineage-specific ("orphan") genes, or fragments and errors in the genome annotation. The two frog lineages separated \~200 million years ago.
+- About 1,100 more have a match, but the *Xenopus* gene has no name: it is itself uncharacterised. In total \~11% of expressed genes have no gene name.
+- So a large part of the transcriptome of a non-model organism is functionally unknown. Our interpretation will be biased towards well-studied genes, which is worth keeping in mind for any gene ontology or pathway analysis.
+:::
+
+Let's label the 20 most significant genes that have a name. `ggrepel` stops the labels overlapping.
+
+```{r}
+volcano_data <- volcano_data |>
+  left_join(annotations, by = "gene_id")
+
+top_genes <- volcano_data |>
+  filter(significant, !is.na(xen_gene_symbol)) |>
+  slice_min(padj, n = 20)
+
+volcano_data |>
+  ggplot(aes(x = log2FoldChange, y = -log10(padj), colour = significant)) +
+  geom_point(alpha = 0.5, shape = 16) +
+  geom_text_repel(data = top_genes, aes(label = xen_gene_symbol),
+                  colour = "black", max.overlaps = Inf) +
+  scale_colour_manual(values = c(`FALSE` = "grey70", `TRUE` = "firebrick")) +
+  labs(title = "Black vs white background") +
+  theme_bw() +
+  theme(legend.position = "none")
+```
+
+**Optional:** an interactive plot where you hover over a gene to see its name.
+
+```{r}
+library(plotly)
+
+p <- volcano_data |>
+  filter(padj<0.1) |> # let's lighten the load a little
+  ggplot(aes(x = log2FoldChange, y = -log10(padj), colour = significant,
+             label = xen_gene_symbol)) +
+  geom_point(alpha = 0.5, shape = 16) +
+  scale_colour_manual(values = c(`FALSE` = "grey70", `TRUE` = "firebrick")) +
+  theme_bw()
+
+ggplotly(p, tooltip = "label")
+```
+
+## 7. The melanin pathway
+
+Now back to our story. Which genes in the melanin synthesis pathway respond, and to what?
+
+![](../assets/img/mc1r_pathway.png)
+
+```{r}
+melanin_genes <- read_csv("../data/melanin_genes.csv")
+melanin_genes
+```
+
+Let's combine our two results tables into one long table (that's `bind_rows()`) and plot them side by side.
+
+```{r}
+res_all <- bind_rows(
+  "Ventral vs dorsal" = as_tibble(res_region, rownames = "gene_id"),
+  "Black vs white"    = as_tibble(res_bg,     rownames = "gene_id"),
+  .id = "comparison") |>
+  mutate(comparison = fct_inorder(comparison)) |>   # keep panels in this order
+  drop_na(padj) |>
+  left_join(melanin_genes, by = "gene_id")
+
+res_all |>
+  ggplot(aes(x = log2FoldChange, y = -log10(padj))) +
+  geom_point(colour = "grey85", shape = 16) +
+  geom_point(data = \(d) filter(d, !is.na(gene_symbol)),
+             aes(colour = padj < 0.05), size = 2) +
+  geom_text_repel(aes(label = gene_symbol), max.overlaps = Inf, size = 3.5) +
+  scale_colour_manual(values = c(`FALSE` = "grey50", `TRUE` = "firebrick"),
+                      name = "padj < 0.05") +
+  facet_wrap(~ comparison) +
+  theme_bw()
+```
+
+*`data = \(d) filter(d, ...)` gives a layer a filtered version of the plot's data. `\(d)` is a short way of writing `function(d)`.*
+
+### Reaction norms for the melanin genes
+
+To match the phenotype reaction norms from the last practical, let's plot the expression of each melanin gene across backgrounds. We use the VST values (log2-like scale), the same scale on which DESeq2 estimates effects.
+
+```{r, fig.height=8}
+assay(vsd) |>
+  as_tibble(rownames = "gene_id") |>
+  inner_join(melanin_genes, by = "gene_id") |>        # keep only melanin genes
+  pivot_longer(cols = all_of(sample_info$sample_id),
+               names_to = "sample_id", values_to = "expression") |>
+  left_join(sample_info, by = "sample_id") |>
+  ggplot(aes(x = region, y = expression, colour = background, group = background)) +
+  geom_point(alpha = 0.4) +
+  stat_summary(fun = mean, geom = "line", linewidth = 1) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.1) +
+  stat_summary(fun = mean, geom = "point", size = 3) +
+  facet_wrap(~ gene_symbol, scales = "free_y") +
+  scale_color_manual(values=c(black="black", white="grey70")) +
+  labs(x = "Rearing background", y = "Expression (VST, ~log2)") +
+  theme_bw()
+```
+
+::: question
+**Question:** What do the melanin genes do, and does it match the phenotype?
+:::
+
+::: answer
+**Answer**
+
+```{r}
+# log2 fold changes, * = padj < 0.05
+res_all |>
+  filter(!is.na(gene_symbol)) |>
+  mutate(lfc = paste0(round(log2FoldChange, 1), if_else(padj < 0.05, "*", "", missing = ""))) |>
+  select(gene_symbol, comparison, lfc) |>
+  pivot_wider(names_from = comparison, values_from = lfc)
+```
+
+- **Region (fixed difference):** almost the whole pathway is lower in ventral skin: the receptor *mc1r*, the regulators *mitf* and *pax3*, and the enzymes and melanosome genes *tyr*, *tyrp1*, *dct*, *pmel* and *oca2*. *asip* (agouti), an antagonist of MC1R, is \~16× higher in ventral skin. This is the classic dorso-ventral countershading mechanism: agouti in the belly blocks MC1R signalling and melanin production.
+- **Background (plasticity):** on black backgrounds, the melanogenic enzymes and melanosome genes go up (*tyr*, *dct*, *tyrp1*, *pmel*, *oca2*), but the upstream regulators (*mitf*, *sox10*, *pax3*) and *asip* change little or not at all. The plastic response seems to act downstream, on melanin production itself, rather than through the developmental programme that sets up the dorso-ventral pattern.
+- **Are the reaction norms parallel?** Our model assumed they are. For most genes that looks fine, but look at *tyr*: it barely responds to the background in dorsal skin and rises strongly in ventral skin. Testing that formally needs an interaction term (see *Going further*).
+- Surprise: *mc1r* goes **down** on black backgrounds, in both regions. Background adaptation in amphibians is driven by α-MSH, the hormone that activates MC1R. One possibility is that the receptor is down-regulated under sustained hormone stimulation. A hypothesis to test, not a conclusion!
+- Remember the lecture caveat: darker skin may simply contain **more melanophores**. Bulk RNA-seq can't separate "more expression per cell" from "more pigment cells".
+:::
+
+## Going further
+
+- 
+- **Interaction:** our additive model assumes parallel reaction norms. Adding `region:background` (`design = ~ region + background + region:background`, as on the lecture slide) tests whether the background affects dorsal and ventral skin differently. On this dataset only \~5 genes have a significant interaction, which is why we left it out today. Two things to know if you use it: (1) the main effects then mean something different, e.g. `background_black_vs_white` becomes the background effect *in dorsal skin only* (the reference level); (2) never conclude "region A responds and region B doesn't" by comparing two lists of DEGs. "Significant in one, not in the other" is not the same as "significantly different". That's exactly what the interaction test is for.
+- **Accounting for the tadpole:** dorsal and ventral samples come from the same tadpoles, but our model treats all 12 samples as independent, a bit like using an unpaired t-test on paired data. Adding the tadpole as a blocking factor (e.g. `~ specimen + region`) makes the within-tadpole comparisons (region, and the interaction) much more sensitive. On this dataset it roughly doubles the number of dorso-ventral DEGs. The catch: background is a property of the tadpole, so it can no longer be tested in that model. To test background, region and interaction while accounting for the tadpole in one model, treat tadpole as a **random effect** in a mixed model, e.g. `dream()` in the [variancePartition](https://bioconductor.org/packages/variancePartition) package.
+- **Shrunken fold changes:** LFCs of lowly expressed genes are noisy. `lfcShrink(dds, coef = ..., type = "apeglm")` gives more reliable effect sizes for ranking and plotting.
+- **Clustering:** heatmaps of the top DEGs (`pheatmap`) to find groups of co-regulated genes.
+- **Functional enrichment:** are DEGs enriched for particular GO terms or pathways? (e.g. `clusterProfiler`, `topGO`, or GSEA using all genes ranked by `stat`).
+
+## Take-home
+
+- Explore first: count distributions and a PCA reveal problems before you test anything.
+- Set factor reference levels on purpose, and know what each coefficient means, especially with interactions.
+- The design formula should mirror the experiment, including which samples come from the same individual.
+- A simple model is a choice with assumptions (here: parallel reaction norms). Know what they are.
+- A DEG is a candidate, not a mechanism. Bulk RNA-seq can't tell more expression per cell from more cells.

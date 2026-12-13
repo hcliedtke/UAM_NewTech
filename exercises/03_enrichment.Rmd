@@ -1,0 +1,363 @@
+---
+title: "Functional Enrichment: What Do All Those Genes Do?"
+subtitle: |
+  New Technologies for Developmental Evolutionary Biology Studies
+author:
+- name: "H. Christoph Liedtke"
+  affiliation: "Estación Biológica de Doñana"
+date: '2026-12-11'
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    includes:
+      in_header: ../assets/practical_style.html
+params:
+  answers: TRUE
+editor_options:
+  chunk_output_type: inline
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE,
+                      eval = params$answers,
+                      message = FALSE,
+                      warning = FALSE,
+                      fig.width = 10,
+                      fig.height = 7)
+```
+
+## Background
+
+In the last exercise, the rearing background changed the expression of ~2,500 genes and skin region of ~700. Nobody can read through lists that long. A **functional enrichment analysis** (or *over-representation analysis*, ORA) condenses them into biological themes: are genes involved in a particular process more common among our DEGs than we would expect by chance?
+
+The themes come from curated databases that group genes by function: the [Gene Ontology](http://geneontology.org/) (GO), [Reactome](https://reactome.org/), [KEGG](https://www.genome.jp/kegg/) and others.
+
+Take one process, say melanin biosynthesis ([GO:0042438](https://www.ebi.ac.uk/QuickGO/term/GO:0042438)). Every expressed gene falls into one cell of this table:
+
+|                              | In "melanin biosynthesis" | Not in it |
+|------------------------------|:-------------------------:|:---------:|
+| Differentially expressed     |             a             |     b     |
+| Not differentially expressed |             c             |     d     |
+
+If `a` is much larger than expected from the row and column totals, the term is **enriched**. A Fisher's exact (hypergeometric) test gives a p-value. We repeat this for thousands of terms, so we correct for multiple testing.
+
+To do this we need:
+
+1.  **A gene list** of interest: our DEGs.
+2.  **A background** (or *universe*): all genes that *could* have turned up in the list.
+3.  **Gene sets**: which genes belong to which functional term.
+
+::: question
+**Question:** What is the right background here?
+
+a)  All genes in the *Xenopus tropicalis* genome
+b)  All annotated genes in the *Pelobates* genome
+c)  All genes expressed in our skin samples (the ones we tested in DESeq2)
+:::
+
+::: answer
+**Answer**
+
+c). Only genes that were expressed in skin and passed our filters could ever become DEGs. If we used the whole genome as background, we would find "skin" and "pigmentation" terms enriched simply because we sampled skin, whatever the background treatment did.
+:::
+
+## Prepare the environment
+
+```{r}
+# Run once if these are not installed:
+# install.packages(c("tidyverse", "BiocManager"))
+# BiocManager::install(c("DESeq2", "clusterProfiler", "enrichplot"))
+
+library(DESeq2)
+library(clusterProfiler)
+library(enrichplot)
+library(tidyverse)   # load last (see the DEG exercise)
+```
+
+## 1. Get the DEGs again
+
+This is the model from the DEG exercise, condensed into one chunk.
+
+```{r}
+txi <- readRDS("../data/salmon_gene_counts.rds")
+exp_design <- read_csv("../data/experiment_data.csv")
+
+sample_info <- tibble(sample_id = colnames(txi$counts)) |>
+  mutate(specimen_id = parse_number(sample_id),
+         region = if_else(str_ends(sample_id, "D"), "dorsal", "ventral")) |>
+  left_join(exp_design, by = "specimen_id") |>
+  mutate(region = factor(region, levels = c("dorsal", "ventral")),
+         background = factor(background, levels = c("white", "black")))
+
+dds <- DESeqDataSetFromTximport(txi, colData = sample_info, design = ~ region + background)
+dds <- dds[rowSums(counts(dds) >= 10) >= 3, ]
+dds <- DESeq(dds)
+
+res_region <- results(dds, name = "region_ventral_vs_dorsal", alpha = 0.05)
+res_bg     <- results(dds, name = "background_black_vs_white", alpha = 0.05)
+```
+
+## 2. From frog to frog: borrowing annotations
+
+GO and Reactome don't know *Pelobates* genes. As in the DEG exercise, we borrow annotations from *Xenopus tropicalis*: each *Pelobates* gene was matched to its most similar *Xenopus* gene, and we use that gene's functional terms. These two tables were prepared beforehand from [g:Profiler](https://biit.cs.ut.ee/gprofiler/), so we don't need the internet today.
+
+```{r}
+gene_map <- read_csv("../data/xtr_gene_map.csv")   # Pelobates gene -> Xenopus gene
+genesets <- read_csv("../data/xtr_genesets.csv")   # functional term -> Xenopus gene
+
+gene_map
+genesets
+```
+
+`gene_map` links our gene IDs to *Xenopus* genes, matched by *Xenopus* gene symbol (`xen_label`, the same names you saw in the DEG exercise). `genesets` is a long table: one row per gene per functional term, from GO (`GO:...`) and Reactome (`REAC:...`).
+
+::: question
+**Question:** How many of our expressed genes can we use for the enrichment analysis? How big are the gene sets?
+:::
+
+::: answer
+**Answer**
+
+```{r}
+# expressed genes with a Xenopus match
+tibble(gene_id = rownames(dds)) |>
+  mutate(mapped = gene_id %in% gene_map$gene_id) |>
+  dplyr::count(mapped)
+
+# genes per term
+genesets |>
+  dplyr::count(term_id, term_name, sort = TRUE)
+```
+
+-   Only about 60% of our expressed genes can be used. Genes without a *Xenopus* match, or whose match has no gene name, simply drop out. (Even *asip*, one of our melanin genes, is lost this way.) The analysis can only "see" annotated genes, so it is biased towards well-studied ones.
+-   Gene sets range from a single gene to thousands. Huge terms ("cellular process") and tiny ones are not very informative, so we'll only test terms with 10–500 genes.
+:::
+
+## 3. Make gene lists
+
+Up- and down-regulated genes usually do different things, so we test them **separately**. Lumping them together blurs the signal. We make four lists and one background, all translated to *Xenopus* labels.
+
+```{r}
+# helper: significant genes in one direction, as Xenopus labels
+get_genes <- function(res, direction) {
+  res |>
+    as_tibble(rownames = "gene_id") |>
+    filter(padj < 0.05, sign(log2FoldChange) == direction) |>
+    inner_join(gene_map, by = "gene_id") |>
+    pull(xen_label) |>
+    unique()
+}
+
+gene_lists <- list(
+  "Higher in ventral"  = get_genes(res_region,  1),
+  "Higher in dorsal"   = get_genes(res_region, -1),
+  "Higher on black"    = get_genes(res_bg,      1),
+  "Higher on white"    = get_genes(res_bg,     -1))
+
+lengths(gene_lists)
+
+# the background: every expressed gene that has a Xenopus match
+universe <- gene_map |>
+  filter(gene_id %in% rownames(dds)) |>
+  pull(xen_label) |>
+  unique()
+
+length(universe)
+```
+
+*`unique()` is needed because sometimes two* Pelobates *genes match the same* Xenopus *gene. We count that* Xenopus *gene only once.*
+
+## 4. Run the enrichment analysis
+
+`compareCluster()` runs the same enrichment test on each list in one go. We use `enricher()`, the general-purpose test in **clusterProfiler**, and give it our own gene sets.
+
+```{r}
+term2gene <- genesets |> dplyr::select(term_id, gene)
+term2name <- genesets |> distinct(term_id, term_name)
+
+ora <- compareCluster(geneClusters = gene_lists,
+                      fun = "enricher",
+                      TERM2GENE = term2gene,
+                      TERM2NAME = term2name,
+                      universe = universe,
+                      minGSSize = 10,        # ignore tiny terms...
+                      maxGSSize = 500,       # ...and huge ones
+                      pAdjustMethod = "BH",  # Benjamini-Hochberg FDR
+                      pvalueCutoff = 0.05)
+
+ora_table <- as_tibble(as.data.frame(ora))
+ora_table
+```
+
+The key columns:
+
+-   `Description`: the functional term
+-   `GeneRatio`: DEGs in the term / DEGs with any annotation (e.g. `12/850`)
+-   `BgRatio`: background genes in the term / background genes with any annotation
+-   `p.adjust`: adjusted p-value
+-   `geneID`: which of our DEGs are in the term
+
+::: question
+**Question:** How many terms are enriched in each list? Which list has the most, and does that match what you'd expect?
+:::
+
+::: answer
+**Answer**
+
+```{r}
+ora_table |> dplyr::count(Cluster)
+```
+
+-   "Higher on white" has hundreds of enriched terms, "Higher in ventral" a few dozen, "Higher in dorsal" a handful, and "Higher on black" **none**.
+-   Longer lists give more power, so they usually produce more enriched terms ("Higher on white" is also the longest list). The number of terms says as much about statistics as about biology.
+:::
+
+::: question
+**Question:** We know that melanin genes (*tyr*, *pmel*, *dct*, *oca2*, …) go up on black backgrounds. So why are there no enriched terms for "Higher on black"? Let's look at the best terms anyway, without a significance cutoff.
+
+```{r}
+enricher(gene = gene_lists[["Higher on black"]],
+         TERM2GENE = term2gene, TERM2NAME = term2name, universe = universe,
+         minGSSize = 10, maxGSSize = 500,
+         pvalueCutoff = 1, qvalueCutoff = 1) |>     # keep all terms
+  as.data.frame() |>
+  as_tibble() |>
+  dplyr::select(Description, GeneRatio, BgRatio, pvalue, p.adjust) |>
+  head(10)
+```
+:::
+
+::: answer
+**Answer**
+
+-   The top terms *are* about pigmentation (pigment metabolic process, melanosome, pigment granule). The signal is there!
+-   But these gene sets are small (~10–15 genes), and only 5 or 6 of their genes are in our list. After correcting for thousands of tested terms, that is not enough.
+-   The rest of the "Higher on black" list is a mix of many different functions, so no other theme stands out. By contrast, "Higher on white" is dominated by one big, coordinated programme (cell cycle, DNA replication) involving dozens of genes per term, which ORA detects easily.
+-   Lesson: ORA is good at finding large, coordinated responses and bad at finding small, specific pathways, even when they matter most biologically. Methods that use all genes ranked by effect size (GSEA, see *Going further*) are often more sensitive.
+
+:::
+
+## 5. Visualise the results
+
+### Dot plot
+
+The most common summary: one row per term, one column per list. Dot size shows how many DEGs are in the term, colour shows significance.
+
+```{r, fig.height=9}
+dotplot(ora, showCategory = 6, label_format = 50) +
+  ggtitle("Top enriched GO and Reactome terms")
+```
+
+::: question
+**Question:** What themes do you see for each list? Is pigmentation among them?
+:::
+
+::: answer
+**Answer**
+
+-   **Higher in dorsal:** pigmentation, melanocyte differentiation, melanosome. The dark back is built by pigment cells, as expected.
+-   **Higher in ventral:** extracellular matrix, cell migration, morphogenesis. The belly skin differs in structure, not only in colour.
+-   **Higher on white:** cell cycle, DNA replication and metabolism. Skin of white-reared tadpoles seems to be proliferating more. Is that about colour at all, or could the black buckets have affected growth or stress? Enrichment results generate hypotheses; they don't prove them.
+-   **Higher on black:** nothing significant (see the previous question).
+:::
+
+### Enrichment map
+
+Many GO terms overlap heavily: "melanin biosynthetic process", "pigment biosynthetic process" and "melanin metabolic process" contain mostly the same genes. An **enrichment map** draws each term as a node and links terms that share genes, so redundant terms cluster together into themes.
+
+Let's do this for the list with the most terms, the genes that are higher on a white background.
+
+```{r, fig.height=9}
+ora_white <- enricher(gene = gene_lists[["Higher on white"]],
+                      TERM2GENE = term2gene,
+                      TERM2NAME = term2name,
+                      universe = universe,
+                      minGSSize = 10,
+                      maxGSSize = 500,
+                      pvalueCutoff = 0.05)
+
+ora_white <- pairwise_termsim(ora_white)   # how much do terms overlap?
+
+emapplot(ora_white, showCategory = 30)
+```
+
+::: question
+**Question:** How many separate themes do you see among these 30 terms?
+:::
+
+::: answer
+**Answer**
+
+The 30 terms collapse into a few clusters, for example cell cycle and mitosis, DNA replication and repair, and metabolism. Ten significant terms with nearly identical names are often just one biological signal.
+:::
+
+### Gene-concept network
+
+A **cnet plot** shows *which genes* drive the enrichment: terms are big nodes, genes are small nodes, and lines connect each gene to the terms it belongs to. Let's look at the pigmentation terms in the "Higher in dorsal" list and colour genes by how much they changed.
+
+```{r, fig.height=9}
+ora_dorsal <- enricher(gene = gene_lists[["Higher in dorsal"]],
+                       TERM2GENE = term2gene,
+                       TERM2NAME = term2name,
+                       universe = universe,
+                       minGSSize = 10,
+                       maxGSSize = 200,
+                       pvalueCutoff = 0.1) # lets use a more relaxed threshold here
+
+# keep only the pigmentation-related terms
+pigment_terms <- as_tibble(as.data.frame(ora_dorsal)) |>
+  dplyr::filter(str_detect(Description, regex("melan|pigment", ignore_case = TRUE))) |>
+  pull(ID)
+
+ora_pigment <- dplyr::filter(ora_dorsal, ID %in% pigment_terms)
+ora_pigment$Description
+
+# the genes in those terms
+pigment_genes <- ora_pigment$geneID |>
+  str_split("/") |>
+  unlist() |>
+  unique()
+
+# their log2 fold changes (ventral vs dorsal, so negative = higher in dorsal),
+# as a named vector with exactly one value per gene in the plot
+lfc <- res_region |>
+  as_tibble(rownames = "gene_id") |>
+  inner_join(gene_map, by = "gene_id") |>
+  dplyr::filter(xen_label %in% pigment_genes) |>
+  group_by(xen_label) |>
+  summarise(log2FoldChange = mean(log2FoldChange)) |>
+  deframe()                              # two columns -> named vector
+
+cnetplot(ora_pigment,
+         showCategory = nrow(ora_pigment),
+         foldChange = abs(lfc))
+# If your enrichplot version complains about foldChange, drop that argument
+# (the plot then shows the network without colours).
+```
+
+::: question
+**Question:** Which genes connect the pigmentation terms? Do you recognise them from the melanin pathway in the DEG exercise?
+:::
+
+::: answer
+**Answer**
+
+You should recognise several genes from the pathway figure, such as the regulators *mitf*, *pax3* and *sox10* and the enzymes *tyr*, *tyrp1* and *dct*. Genes that sit in several terms (in the middle of the network) are the ones driving most of the signal. Also look for genes you *didn't* have on the pathway figure: enrichment analysis can point to new candidates.
+
+If no pigmentation terms were significant for this list, the plot shows the top 5 terms instead.
+:::
+
+## Caveats
+
+-   **Annotations are borrowed.** Everything hinges on *Pelobates* genes doing the same thing as their *Xenopus* matches, and on *Xenopus* annotations being right. Many of those are themselves inferred electronically, not from experiments.
+-   **Unannotated genes are invisible.** Lineage-specific or poorly studied genes can't be enriched, however important they are.
+-   **Choices matter.** The background, the DEG cutoff, the gene-set size limits and the databases used can all change the results. Report them.
+-   **Terms are redundant.** Ten enriched GO terms may be one biological signal. Enrichment maps help.
+-   **Enrichment is not a mechanism.** It tells you which kinds of genes changed, not why, nor whether the change causes the phenotype.
+
+## Going further
+
+-   **GSEA** (gene set enrichment analysis) doesn't need a DEG cutoff: it ranks all genes (e.g. by the `stat` column) and asks whether a term's genes sit near the top or bottom. It is often better at picking up small pathways like melanin synthesis. In clusterProfiler: `GSEA(geneList, TERM2GENE = term2gene, TERM2NAME = term2name)`, with `geneList` a named vector of `stat` values sorted from high to low.
+-   **g:Profiler online:** for a quick look, paste a gene list into the [g:Profiler web tool](https://biit.cs.ut.ee/gprofiler/), or use `gprofiler2::gost()` and its interactive `gostplot()`.
+-   **More plots:** `treeplot()` clusters terms into a tree, `heatplot()` shows genes × terms, `upsetplot()` shows overlaps. See the [enrichplot book](https://yulab-smu.top/biomedical-knowledge-mining-book/enrichplot.html).
