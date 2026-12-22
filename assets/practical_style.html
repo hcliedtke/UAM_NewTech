@@ -1,0 +1,21 @@
+<style>
+.question { background: #e8f1fb; border-left: 6px solid #2b6cb0; padding: 0.6em 1em; margin: 1.2em 0; border-radius: 4px; }
+.answer   { background: #eaf6ec; border-left: 6px solid #2f855a; padding: 0.6em 1em; margin: 0.4em 0 1.2em 0; border-radius: 4px; }
+.note     { background: #fdf6e3; border-left: 6px solid #b7791f; padding: 0.6em 1em; margin: 1.2em 0; border-radius: 4px; }
+details.answer-toggle > summary { cursor: pointer; color: #2f855a; font-weight: bold; margin-bottom: 0.4em; }
+</style>
+<script>
+// In the knitted HTML, answers are collapsed behind a "Show answer" button.
+// In the Rmd (source or visual editor) they are simply visible.
+document.addEventListener("DOMContentLoaded", function () {
+  document.querySelectorAll("div.answer").forEach(function (div) {
+    var det = document.createElement("details");
+    det.className = "answer-toggle";
+    var sum = document.createElement("summary");
+    sum.textContent = "Show answer";
+    det.appendChild(sum);
+    div.parentNode.insertBefore(det, div);
+    det.appendChild(div);
+  });
+});
+</script>
