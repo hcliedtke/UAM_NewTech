@@ -29,7 +29,7 @@ knitr::opts_chunk$set(echo = TRUE,
 
 ## Background
 
-In the last exercise, the rearing background changed the expression of \~2,500 genes and skin region of \~700. Nobody can read through lists that long. A **functional enrichment analysis** (or *over-representation analysis*, ORA) condenses them into biological themes: are genes involved in a particular process more common among our DEGs than we would expect by chance?
+In the last exercise, the rearing background changed the expression of ~2,500 genes and skin region of ~700. Nobody can read through lists that long. A **functional enrichment analysis** (or *over-representation analysis*, ORA) condenses them into biological themes: are genes involved in a particular process more common among our DEGs than we would expect by chance?
 
 The themes come from curated databases that group genes by function: the [Gene Ontology](http://geneontology.org/) (GO), [Reactome](https://reactome.org/), [KEGG](https://www.genome.jp/kegg/) and others.
 
@@ -130,8 +130,8 @@ genesets |>
   dplyr::count(term_id, term_name, sort = TRUE)
 ```
 
-- Only about 60% of our expressed genes can be used. Genes without a *Xenopus* match, or whose match has no gene name, simply drop out. (Even *asip*, one of our melanin genes, is lost this way.) The analysis can only "see" annotated genes, so it is biased towards well-studied ones.
-- Gene sets range from a single gene to thousands. Huge terms ("cellular process") and tiny ones are not very informative, so we'll only test terms with 10–500 genes.
+-   Only about 60% of our expressed genes can be used. Genes without a *Xenopus* match, or whose match has no gene name, simply drop out. (Even *asip*, one of our melanin genes, is lost this way.) The analysis can only "see" annotated genes, so it is biased towards well-studied ones.
+-   Gene sets range from a single gene to thousands. Huge terms ("cellular process") and tiny ones are not very informative, so we'll only test terms with 10–500 genes.
 :::
 
 ## 3. Make gene lists
@@ -192,11 +192,11 @@ ora_table
 
 The key columns:
 
-- `Description`: the functional term
-- `GeneRatio`: DEGs in the term / DEGs with any annotation (e.g. `12/850`)
-- `BgRatio`: background genes in the term / background genes with any annotation
-- `p.adjust`: adjusted p-value
-- `geneID`: which of our DEGs are in the term
+-   `Description`: the functional term
+-   `GeneRatio`: DEGs in the term / DEGs with any annotation (e.g. `12/850`)
+-   `BgRatio`: background genes in the term / background genes with any annotation
+-   `p.adjust`: adjusted p-value
+-   `geneID`: which of our DEGs are in the term
 
 ::: question
 **Question:** How many terms are enriched in each list? Which list has the most, and does that match what you'd expect?
@@ -209,8 +209,8 @@ The key columns:
 ora_table |> dplyr::count(Cluster)
 ```
 
-- "Higher on white" has hundreds of enriched terms, "Higher in ventral" a few dozen, "Higher in dorsal" a handful, and "Higher on black" **none**.
-- Longer lists give more power, so they usually produce more enriched terms ("Higher on white" is also the longest list). The number of terms says as much about statistics as about biology.
+-   "Higher on white" has hundreds of enriched terms, "Higher in ventral" a few dozen, "Higher in dorsal" a handful, and "Higher on black" **none**.
+-   Longer lists give more power, so they usually produce more enriched terms ("Higher on white" is also the longest list). The number of terms says as much about statistics as about biology.
 :::
 
 ::: question
@@ -231,10 +231,11 @@ enricher(gene = gene_lists[["Higher on black"]],
 ::: answer
 **Answer**
 
-- The top terms *are* about pigmentation (pigment metabolic process, melanosome, pigment granule). The signal is there!
-- But these gene sets are small (\~10–15 genes), and only 5 or 6 of their genes are in our list. After correcting for thousands of tested terms, that is not enough.
-- The rest of the "Higher on black" list is a mix of many different functions, so no other theme stands out. By contrast, "Higher on white" is dominated by one big, coordinated programme (cell cycle, DNA replication) involving dozens of genes per term, which ORA detects easily.
-- Lesson: ORA is good at finding large, coordinated responses and bad at finding small, specific pathways, even when they matter most biologically. Methods that use all genes ranked by effect size (GSEA, see *Going further*) are often more sensitive.
+-   The top terms *are* about pigmentation (pigment metabolic process, melanosome, pigment granule). The signal is there!
+-   But these gene sets are small (~10–15 genes), and only 5 or 6 of their genes are in our list. After correcting for thousands of tested terms, that is not enough.
+-   The rest of the "Higher on black" list is a mix of many different functions, so no other theme stands out. By contrast, "Higher on white" is dominated by one big, coordinated programme (cell cycle, DNA replication) involving dozens of genes per term, which ORA detects easily.
+-   Lesson: ORA is good at finding large, coordinated responses and bad at finding small, specific pathways, even when they matter most biologically. Methods that use all genes ranked by effect size (GSEA, see *Going further*) are often more sensitive.
+
 :::
 
 ## 5. Visualise the results
@@ -255,10 +256,10 @@ dotplot(ora, showCategory = 6, label_format = 50) +
 ::: answer
 **Answer**
 
-- **Higher in dorsal:** pigmentation, melanocyte differentiation, melanosome. The dark back is built by pigment cells, as expected.
-- **Higher in ventral:** extracellular matrix, cell migration, morphogenesis. The belly skin differs in structure, not only in colour.
-- **Higher on white:** cell cycle, DNA replication and metabolism. Skin of white-reared tadpoles seems to be proliferating more. Is that about colour at all, or could the black buckets have affected growth or stress? Enrichment results generate hypotheses; they don't prove them.
-- **Higher on black:** nothing significant (see the previous question).
+-   **Higher in dorsal:** pigmentation, melanocyte differentiation, melanosome. The dark back is built by pigment cells, as expected.
+-   **Higher in ventral:** extracellular matrix, cell migration, morphogenesis. The belly skin differs in structure, not only in colour.
+-   **Higher on white:** cell cycle, DNA replication and metabolism. Skin of white-reared tadpoles seems to be proliferating more. Is that about colour at all, or could the black buckets have affected growth or stress? Enrichment results generate hypotheses; they don't prove them.
+-   **Higher on black:** nothing significant (see the previous question).
 :::
 
 ### Enrichment map
@@ -349,14 +350,14 @@ If no pigmentation terms were significant for this list, the plot shows the top 
 
 ## Caveats
 
-- **Annotations are borrowed.** Everything hinges on *Pelobates* genes doing the same thing as their *Xenopus* matches, and on *Xenopus* annotations being right. Many of those are themselves inferred electronically, not from experiments.
-- **Unannotated genes are invisible.** Lineage-specific or poorly studied genes can't be enriched, however important they are.
-- **Choices matter.** The background, the DEG cutoff, the gene-set size limits and the databases used can all change the results. Report them.
-- **Terms are redundant.** Ten enriched GO terms may be one biological signal. Enrichment maps help.
-- **Enrichment is not a mechanism.** It tells you which kinds of genes changed, not why, nor whether the change causes the phenotype.
+-   **Annotations are borrowed.** Everything hinges on *Pelobates* genes doing the same thing as their *Xenopus* matches, and on *Xenopus* annotations being right. Many of those are themselves inferred electronically, not from experiments.
+-   **Unannotated genes are invisible.** Lineage-specific or poorly studied genes can't be enriched, however important they are.
+-   **Choices matter.** The background, the DEG cutoff, the gene-set size limits and the databases used can all change the results. Report them.
+-   **Terms are redundant.** Ten enriched GO terms may be one biological signal. Enrichment maps help.
+-   **Enrichment is not a mechanism.** It tells you which kinds of genes changed, not why, nor whether the change causes the phenotype.
 
 ## Going further
 
-- **GSEA** (gene set enrichment analysis) doesn't need a DEG cutoff: it ranks all genes (e.g. by the `stat` column) and asks whether a term's genes sit near the top or bottom. It is often better at picking up small pathways like melanin synthesis. In clusterProfiler: `GSEA(geneList, TERM2GENE = term2gene, TERM2NAME = term2name)`, with `geneList` a named vector of `stat` values sorted from high to low.
-- **g:Profiler online:** for a quick look, paste a gene list into the [g:Profiler web tool](https://biit.cs.ut.ee/gprofiler/), or use `gprofiler2::gost()` and its interactive `gostplot()`.
-- **More plots:** `treeplot()` clusters terms into a tree, `heatplot()` shows genes × terms, `upsetplot()` shows overlaps. See the [enrichplot book](https://yulab-smu.top/biomedical-knowledge-mining-book/enrichplot.html).
+-   **GSEA** (gene set enrichment analysis) doesn't need a DEG cutoff: it ranks all genes (e.g. by the `stat` column) and asks whether a term's genes sit near the top or bottom. It is often better at picking up small pathways like melanin synthesis. In clusterProfiler: `GSEA(geneList, TERM2GENE = term2gene, TERM2NAME = term2name)`, with `geneList` a named vector of `stat` values sorted from high to low.
+-   **g:Profiler online:** for a quick look, paste a gene list into the [g:Profiler web tool](https://biit.cs.ut.ee/gprofiler/), or use `gprofiler2::gost()` and its interactive `gostplot()`.
+-   **More plots:** `treeplot()` clusters terms into a tree, `heatplot()` shows genes × terms, `upsetplot()` shows overlaps. See the [enrichplot book](https://yulab-smu.top/biomedical-knowledge-mining-book/enrichplot.html).
